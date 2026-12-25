@@ -7,7 +7,7 @@
    - `ScholarShare.postman_collection.json`
    - `ScholarShare_Local.postman_environment.json`
 3. Top-right, choose the environment **ScholarShare Local**.
-4. If the admin password in your `application-local.yaml` is not `Admin@12345`, change it in request **1 Auth → Login admin**.
+4. If the admin password in `src/main/resources/application.yaml` is not `Admin@12345`, change it in request **1 Auth → Login admin**.
 
 ## Run order
 - Open folder **1 Auth** and run it top to bottom (or right-click the folder → *Run*). It registers a new student

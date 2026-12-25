@@ -1,13 +1,12 @@
 package com.scholarshare.scholarshare_backend.entities;
 
 import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-import lombok.Setter;
+import lombok.*;
 
-/** The category photo bytes (separate table so the category list never loads them). */
+/**
+ * The category photo bytes, kept in their own table so the category list never loads them.
+ * One-to-one with {@link Category}: this table's primary key is also the foreign key to Category.
+ */
 @Entity
 @Table(name = "category_images")
 @Getter
@@ -17,10 +16,14 @@ import lombok.Setter;
 @Builder
 public class CategoryImage {
 
-    /** Same value as categories.id. */
+    /** Same value as the owning Category's id (filled in automatically by @MapsId). */
     @Id
-    @Column(name = "category_id")
-    private Long categoryId;
+    private Long id;
+
+    @OneToOne(fetch = FetchType.LAZY, optional = false)
+    @MapsId
+    @JoinColumn(name = "category_id")
+    private Category category;
 
     @Column(name = "content_type", nullable = false, length = 50)
     private String contentType;

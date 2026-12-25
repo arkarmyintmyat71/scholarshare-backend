@@ -22,26 +22,29 @@ public class BookmarkServiceImpl implements BookmarkService {
     private final BookmarkRepo bookmarkRepo;
     private final ResearchFileRepo researchRepo;
     private final CurrentUser currentUser;
+    private final ResearchResponseBuilder responseBuilder;
 
+    /** The saved research that is still public, newest upload first. */
     @Override
     @Transactional(readOnly = true)
     public List<ResearchResponse> list() {
-        return researchRepo.findSavedBy(currentUser.require().getId(), ResearchStatus.APPROVED);
+        return responseBuilder.build(
+                researchRepo.findByIdInAndStatusOrderByUploadedAtDesc(ids(), ResearchStatus.APPROVED));
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<Long> ids() {
-        return bookmarkRepo.findResearchIdsByUser(currentUser.require().getId());
+        return bookmarkRepo.findByUserId(currentUser.require().getId()).stream()
+                .map(bookmark -> bookmark.getResearchFile().getId())
+                .toList();
     }
 
     @Override
     @Transactional
     public void save(Long researchId) {
         User user = currentUser.require();
-        boolean visible = researchRepo.findResponseById(researchId)
-                .filter(r -> r.status() == ResearchStatus.APPROVED).isPresent();
-        if (!visible) {
+        if (!researchRepo.existsByIdAndStatus(researchId, ResearchStatus.APPROVED)) {
             throw new NotFoundException("Research not found");
         }
         if (!bookmarkRepo.existsByUserIdAndResearchFileId(user.getId(), researchId)) {   // saving twice is harmless
@@ -55,6 +58,6 @@ public class BookmarkServiceImpl implements BookmarkService {
     @Override
     @Transactional
     public void remove(Long researchId) {
-        bookmarkRepo.deleteByUserAndResearch(currentUser.require().getId(), researchId);
+        bookmarkRepo.deleteByUserIdAndResearchFileId(currentUser.require().getId(), researchId);
     }
 }

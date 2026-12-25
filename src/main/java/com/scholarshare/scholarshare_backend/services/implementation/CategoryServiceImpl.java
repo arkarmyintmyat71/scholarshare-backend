@@ -8,6 +8,8 @@ import com.scholarshare.scholarshare_backend.entities.CategoryImage;
 import com.scholarshare.scholarshare_backend.entities.enums.ResearchStatus;
 import com.scholarshare.scholarshare_backend.exceptions.ApiException;
 import com.scholarshare.scholarshare_backend.exceptions.NotFoundException;
+import com.scholarshare.scholarshare_backend.mappers.CategoryMapper;
+import com.scholarshare.scholarshare_backend.mappers.ImageMapper;
 import com.scholarshare.scholarshare_backend.repositories.CategoryImageRepo;
 import com.scholarshare.scholarshare_backend.repositories.CategoryRepo;
 import com.scholarshare.scholarshare_backend.repositories.ResearchFileRepo;
@@ -25,14 +27,20 @@ import java.util.List;
 @RequiredArgsConstructor
 public class CategoryServiceImpl implements CategoryService {
 
+    private static final int MAX_NAME_LENGTH = 100;
+
     private final CategoryRepo categoryRepo;
-    private final ResearchFileRepo researchRepo;
     private final CategoryImageRepo imageRepo;
+    private final ResearchFileRepo researchRepo;
+    private final CategoryMapper categoryMapper;
+    private final ImageMapper imageMapper;
 
     @Override
     @Transactional(readOnly = true)
     public List<CategoryResponse> list() {
-        return categoryRepo.findAllWithCounts(ResearchStatus.APPROVED);
+        return categoryRepo.findAllByOrderByNameAsc().stream()
+                .map(this::toResponse)
+                .toList();
     }
 
     @Override
@@ -40,24 +48,22 @@ public class CategoryServiceImpl implements CategoryService {
     public CategoryResponse create(CategoryRequest request) {
         String name = request.name().trim();
         if (categoryRepo.existsByNameIgnoreCase(name)) {
-            throw new ApiException(HttpStatus.CONFLICT, "A category with this name already exists");
+            throw duplicateName();
         }
         Category saved = categoryRepo.save(Category.builder().name(name).build());
-        return new CategoryResponse(saved.getId(), saved.getName(), 0L, null);
+        return toResponse(saved);
     }
 
     @Override
     @Transactional
     public CategoryResponse rename(Long id, CategoryRequest request) {
-        Category category = categoryRepo.findById(id).orElseThrow(() -> new NotFoundException("Category not found"));
+        Category category = find(id);
         String name = request.name().trim();
         if (categoryRepo.existsByNameIgnoreCaseAndIdNot(name, id)) {
-            throw new ApiException(HttpStatus.CONFLICT, "A category with this name already exists");
+            throw duplicateName();
         }
         category.setName(name);
-        return categoryRepo.findAllWithCounts(ResearchStatus.APPROVED).stream()
-                .filter(c -> c.id().equals(id)).findFirst()
-                .orElse(new CategoryResponse(id, name, 0L, category.getImageUrl()));
+        return toResponse(category);
     }
 
     @Override
@@ -69,36 +75,32 @@ public class CategoryServiceImpl implements CategoryService {
         if (researchRepo.existsByCategoryId(id)) {
             throw new ApiException(HttpStatus.CONFLICT, "This category is used by research files and cannot be deleted");
         }
-        if (imageRepo.existsById(id)) {
-            imageRepo.deleteById(id);
-        }
+        imageRepo.deleteById(id);
         categoryRepo.deleteById(id);
     }
 
     @Override
     @Transactional
     public CategoryResponse setImage(Long id, MultipartFile file) {
-        Category category = categoryRepo.findById(id).orElseThrow(() -> new NotFoundException("Category not found"));
+        Category category = find(id);
         saveImage(category, file);
-        return view(category);
+        return toResponse(category);
     }
 
     @Override
     @Transactional
     public CategoryResponse removeImage(Long id) {
-        Category category = categoryRepo.findById(id).orElseThrow(() -> new NotFoundException("Category not found"));
-        if (imageRepo.existsById(id)) {
-            imageRepo.deleteById(id);
-        }
+        Category category = find(id);
+        imageRepo.deleteById(id);
         category.setImageUrl(null);
-        return view(category);
+        return toResponse(category);
     }
 
     @Override
     @Transactional(readOnly = true)
     public ImageDownload image(Long id) {
         return imageRepo.findById(id)
-                .map(i -> new ImageDownload(i.getContentType(), i.getData()))
+                .map(imageMapper::toDownload)
                 .orElseThrow(() -> new NotFoundException("Photo not found"));
     }
 
@@ -109,9 +111,11 @@ public class CategoryServiceImpl implements CategoryService {
         if (name.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Please type the name of your category.");
         }
-        if (name.length() > 100) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "Category name must be at most 100 characters.");
+        if (name.length() > MAX_NAME_LENGTH) {
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "Category name must be at most " + MAX_NAME_LENGTH + " characters.");
         }
+
         boolean hasImage = image != null && !image.isEmpty();
         Category category = categoryRepo.findByNameIgnoreCase(name).orElse(null);
         if (category == null) {
@@ -125,16 +129,30 @@ public class CategoryServiceImpl implements CategoryService {
         return category;
     }
 
+    // ------------------------------------------------------------------ helpers
+
+    private Category find(Long id) {
+        return categoryRepo.findById(id).orElseThrow(() -> new NotFoundException("Category not found"));
+    }
+
+    /** Stores (or replaces) the photo. The "?v=" changes every time so browsers load the new one. */
     private void saveImage(Category category, MultipartFile file) {
         ImageValidator.ValidatedImage image = ImageValidator.validate(file);
-        imageRepo.save(CategoryImage.builder().categoryId(category.getId())
-                .contentType(image.contentType()).data(image.data()).build());
+        CategoryImage photo = imageRepo.findById(category.getId())
+                .orElseGet(() -> CategoryImage.builder().category(category).build());
+        photo.setContentType(image.contentType());
+        photo.setData(image.data());
+        imageRepo.save(photo);
         category.setImageUrl("/categories/" + category.getId() + "/image?v=" + System.currentTimeMillis());
     }
 
-    private CategoryResponse view(Category category) {
-        return categoryRepo.findAllWithCounts(ResearchStatus.APPROVED).stream()
-                .filter(c -> c.id().equals(category.getId())).findFirst()
-                .orElse(new CategoryResponse(category.getId(), category.getName(), 0L, category.getImageUrl()));
+    /** The category as the API shows it, including its number of approved research files. */
+    private CategoryResponse toResponse(Category category) {
+        long approved = researchRepo.countByCategoryIdAndStatus(category.getId(), ResearchStatus.APPROVED);
+        return categoryMapper.toResponse(category, approved);
+    }
+
+    private static ApiException duplicateName() {
+        return new ApiException(HttpStatus.CONFLICT, "A category with this name already exists");
     }
 }

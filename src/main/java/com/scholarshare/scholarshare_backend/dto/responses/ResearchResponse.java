@@ -4,11 +4,7 @@ import com.scholarshare.scholarshare_backend.entities.enums.ResearchStatus;
 
 import java.time.Instant;
 
-/**
- * Everything about a research file EXCEPT the file bytes. Built directly by a JPQL
- * "select new" query in ResearchFileRepo, so the blob is never loaded for lists.
- * (Wrapper types on purpose: JPQL constructor matching works best with them.)
- */
+/** Everything about a research file except the file bytes (built by ResearchMapper). */
 public record ResearchResponse(
         Long id,
         String title,

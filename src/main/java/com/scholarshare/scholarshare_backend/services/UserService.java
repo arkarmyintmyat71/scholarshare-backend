@@ -12,8 +12,8 @@ import org.springframework.web.multipart.MultipartFile;
 
 
 public interface UserService {
-    /** The signed-in user's profile, looked up by the email stored in their token. */
-    UserResponse getCurrentUser(String email);
+    /** The signed-in user's own profile. */
+    UserResponse me();
 
     UserResponse updateProfile(UpdateProfileRequest request);
 

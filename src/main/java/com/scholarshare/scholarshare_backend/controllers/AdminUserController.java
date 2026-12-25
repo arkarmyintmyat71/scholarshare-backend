@@ -6,11 +6,9 @@ import com.scholarshare.scholarshare_backend.dto.responses.PageResponse;
 import com.scholarshare.scholarshare_backend.dto.responses.UserResponse;
 import com.scholarshare.scholarshare_backend.entities.enums.AccountStatus;
 import com.scholarshare.scholarshare_backend.services.UserService;
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
 
 /** Everything here needs the ADMIN role (SecurityConfig: /admin/**). */
 @RestController

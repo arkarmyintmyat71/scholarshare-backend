@@ -13,7 +13,12 @@ public record PageResponse<T>(
         int totalPages
 ) {
     public static <T> PageResponse<T> from(Page<T> page) {
-        return new PageResponse<>(page.getContent(), page.getNumber(), page.getSize(),
+        return from(page, page.getContent());
+    }
+
+    /** Same page numbers, but with the items already turned into responses. */
+    public static <T> PageResponse<T> from(Page<?> page, List<T> content) {
+        return new PageResponse<>(content, page.getNumber(), page.getSize(),
                 page.getTotalElements(), page.getTotalPages());
     }
 }

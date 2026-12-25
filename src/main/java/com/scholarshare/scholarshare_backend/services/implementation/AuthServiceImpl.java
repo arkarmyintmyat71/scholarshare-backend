@@ -3,7 +3,6 @@ package com.scholarshare.scholarshare_backend.services.implementation;
 import com.scholarshare.scholarshare_backend.dto.requests.LoginRequest;
 import com.scholarshare.scholarshare_backend.dto.requests.RegisterRequest;
 import com.scholarshare.scholarshare_backend.dto.responses.LoginResponse;
-import com.scholarshare.scholarshare_backend.dto.responses.UserResponse;
 import com.scholarshare.scholarshare_backend.entities.User;
 import com.scholarshare.scholarshare_backend.entities.enums.AccountStatus;
 import com.scholarshare.scholarshare_backend.entities.enums.Provider;
@@ -41,7 +40,7 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional(readOnly = true)
     public LoginResponse login(LoginRequest request) {
-        User user = userRepo.findByEmail(normalize(request.getEmail()))
+        User user = userRepo.findByEmail(normalize(request.email()))
                 .orElseThrow(() -> new InvalidCredentialsException(BAD_CREDENTIALS));
 
         if (user.getProvider() == Provider.GOOGLE) {
@@ -51,16 +50,12 @@ public class AuthServiceImpl implements AuthService {
         }
 
         if (user.getPasswordHash() == null || user.getPasswordHash().isBlank()
-                || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+                || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             throw new InvalidCredentialsException(BAD_CREDENTIALS);
         }
 
-        // Checked after the password so a stranger can't probe which accounts are disabled.
-        if (user.getAccountStatus() != AccountStatus.APPROVED) {
-            throw new AccountNotActiveException(user.getAccountStatus());
-        }
-
-        return new LoginResponse(jwtTokenProvider.generateToken(user), userMapper.toUserResponse(user));
+        // The status is checked after the password so a stranger can't probe which accounts are disabled.
+        return signIn(user);
     }
 
     @Override
@@ -84,30 +79,35 @@ public class AuthServiceImpl implements AuthService {
             user.setGoogleId(google.sub());                   // an existing account now also works with Google
         }
 
-        if (user.getAccountStatus() != AccountStatus.APPROVED) {
-            throw new AccountNotActiveException(user.getAccountStatus());
-        }
-        return new LoginResponse(jwtTokenProvider.generateToken(user), userMapper.toUserResponse(user));
+        return signIn(user);
     }
 
     @Override
     @Transactional
     public LoginResponse register(RegisterRequest request) {
-        String email = normalize(request.getEmail());
+        String email = normalize(request.email());
 
         if (userRepo.existsByEmail(email)) {
             throw new ApiException(HttpStatus.CONFLICT, "An account with this email already exists");
         }
 
         User user = userRepo.save(User.builder()
-                .name(request.getName().trim())
+                .name(request.name().trim())
                 .email(email)
-                .passwordHash(passwordEncoder.encode(request.getPassword()))
+                .passwordHash(passwordEncoder.encode(request.password()))
                 .role(Role.STUDENT)                       // admins are never created through sign-up
                 .provider(Provider.LOCAL)
                 .accountStatus(AccountStatus.APPROVED)    // no admin approval: the student can use the account at once
                 .build());
 
+        return signIn(user);
+    }
+
+    /** Only APPROVED accounts receive a token. */
+    private LoginResponse signIn(User user) {
+        if (user.getAccountStatus() != AccountStatus.APPROVED) {
+            throw new AccountNotActiveException(user.getAccountStatus());
+        }
         return new LoginResponse(jwtTokenProvider.generateToken(user), userMapper.toUserResponse(user));
     }
 

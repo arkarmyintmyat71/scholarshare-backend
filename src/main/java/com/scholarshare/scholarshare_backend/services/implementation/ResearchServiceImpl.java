@@ -1,5 +1,6 @@
 package com.scholarshare.scholarshare_backend.services.implementation;
 
+import com.scholarshare.scholarshare_backend.dto.requests.ResearchRequest;
 import com.scholarshare.scholarshare_backend.dto.requests.ReviewRequest;
 import com.scholarshare.scholarshare_backend.dto.responses.FileDownload;
 import com.scholarshare.scholarshare_backend.dto.responses.ImageDownload;
@@ -7,6 +8,7 @@ import com.scholarshare.scholarshare_backend.dto.responses.PageResponse;
 import com.scholarshare.scholarshare_backend.dto.responses.ResearchResponse;
 import com.scholarshare.scholarshare_backend.entities.Category;
 import com.scholarshare.scholarshare_backend.entities.ResearchFile;
+import com.scholarshare.scholarshare_backend.entities.ResearchFileContent;
 import com.scholarshare.scholarshare_backend.entities.ResearchImage;
 import com.scholarshare.scholarshare_backend.entities.User;
 import com.scholarshare.scholarshare_backend.entities.enums.NotificationType;
@@ -15,23 +17,30 @@ import com.scholarshare.scholarshare_backend.entities.enums.ResearchStatus;
 import com.scholarshare.scholarshare_backend.entities.enums.Role;
 import com.scholarshare.scholarshare_backend.exceptions.ApiException;
 import com.scholarshare.scholarshare_backend.exceptions.NotFoundException;
+import com.scholarshare.scholarshare_backend.mappers.ImageMapper;
+import com.scholarshare.scholarshare_backend.mappers.ResearchMapper;
 import com.scholarshare.scholarshare_backend.repositories.BookmarkRepo;
 import com.scholarshare.scholarshare_backend.repositories.CategoryRepo;
+import com.scholarshare.scholarshare_backend.repositories.NotificationRepo;
 import com.scholarshare.scholarshare_backend.repositories.ResearchCommentLikeRepo;
 import com.scholarshare.scholarshare_backend.repositories.ResearchCommentRepo;
-import com.scholarshare.scholarshare_backend.repositories.ResearchRatingRepo;
-import com.scholarshare.scholarshare_backend.services.CategoryService;
+import com.scholarshare.scholarshare_backend.repositories.ResearchFileContentRepo;
 import com.scholarshare.scholarshare_backend.repositories.ResearchFileRepo;
 import com.scholarshare.scholarshare_backend.repositories.ResearchImageRepo;
-import com.scholarshare.scholarshare_backend.repositories.UserRepo;
+import com.scholarshare.scholarshare_backend.repositories.ResearchRatingRepo;
 import com.scholarshare.scholarshare_backend.securities.CurrentUser;
+import com.scholarshare.scholarshare_backend.services.CategoryService;
 import com.scholarshare.scholarshare_backend.services.NotificationPublisher;
 import com.scholarshare.scholarshare_backend.services.ResearchService;
 import com.scholarshare.scholarshare_backend.utils.ImageValidator;
 import com.scholarshare.scholarshare_backend.utils.Paging;
 import com.scholarshare.scholarshare_backend.utils.UploadValidator;
 import com.scholarshare.scholarshare_backend.utils.UploadValidator.ValidatedFile;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +48,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Instant;
 import java.time.Year;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -48,130 +58,106 @@ public class ResearchServiceImpl implements ResearchService {
     private static final int MIN_YEAR = 1990;
 
     private final ResearchFileRepo researchRepo;
+    private final ResearchFileContentRepo contentRepo;
+    private final ResearchImageRepo imageRepo;
     private final CategoryRepo categoryRepo;
-    private final CategoryService categoryService;
     private final ResearchRatingRepo ratingRepo;
     private final ResearchCommentRepo commentRepo;
     private final ResearchCommentLikeRepo commentLikeRepo;
     private final BookmarkRepo bookmarkRepo;
-    private final ResearchImageRepo imageRepo;
-    private final UserRepo userRepo;
-    private final CurrentUser currentUser;
+    private final NotificationRepo notificationRepo;
+    private final CategoryService categoryService;
     private final NotificationPublisher notifications;
+    private final CurrentUser currentUser;
+    private final ResearchResponseBuilder responseBuilder;
+    private final ResearchMapper researchMapper;
+    private final ImageMapper imageMapper;
 
     // ------------------------------------------------------------------ public reads
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<ResearchResponse> search(String q, Long categoryId, Integer year, int page, int size) {
-        return PageResponse.from(researchRepo.search(
-                ResearchStatus.APPROVED, categoryId, year, Paging.likePattern(q), Paging.of(page, size)));
+        Page<ResearchFile> result = researchRepo.findAll(
+                approvedMatching(q, categoryId, year),
+                Paging.of(page, size, Sort.by(Sort.Direction.DESC, "uploadedAt")));
+        return PageResponse.from(result, responseBuilder.build(result.getContent()));
     }
 
     @Override
     @Transactional(readOnly = true)
     public ResearchResponse get(Long id) {
-        ResearchResponse research = researchRepo.findResponseById(id)
-                .orElseThrow(() -> new NotFoundException("Research not found"));
-        // A hidden file answers "not found", so its existence is not revealed.
-        if (!canView(research)) {
-            throw new NotFoundException("Research not found");
-        }
-        return research;
+        return responseBuilder.build(findVisible(id));
     }
 
     @Override
     @Transactional(readOnly = true)
     public FileDownload download(Long id) {
-        get(id);   // same visibility rules as the detail page
-        return researchRepo.findFile(id).orElseThrow(() -> new NotFoundException("Research not found"));
+        ResearchFile research = findVisible(id);   // same visibility rules as the detail page
+        ResearchFileContent content = contentRepo.findById(id)
+                .orElseThrow(() -> new NotFoundException("Research not found"));
+        return researchMapper.toDownload(research, content);
     }
 
     @Override
     @Transactional(readOnly = true)
     public ImageDownload image(Long id) {
         return imageRepo.findById(id)
-                .map(i -> new ImageDownload(i.getContentType(), i.getData()))
+                .map(imageMapper::toDownload)
                 .orElseThrow(() -> new NotFoundException("Picture not found"));
     }
 
     @Override
     @Transactional(readOnly = true)
     public List<ResearchResponse> mine() {
-        return researchRepo.findByUploader(currentUser.require().getId());
+        return responseBuilder.build(researchRepo.findByUploadedByIdOrderByUploadedAtDesc(currentUser.require().getId()));
     }
 
-    // ------------------------------------------------------------------ upload
+    // ------------------------------------------------------------------ upload / edit / delete
 
     @Override
     @Transactional
-    public ResearchResponse upload(String title, String description, Long categoryId, String newCategoryName,
-                                   MultipartFile categoryImage, Integer academicYear, MultipartFile file,
-                                   MultipartFile image) {
+    public ResearchResponse upload(ResearchRequest form) {
         User uploader = currentUser.require();
+        ResearchFile research = ResearchFile.builder().uploadedBy(uploader).build();
+        fillDetails(research, form);
+        ValidatedFile file = UploadValidator.validate(form.file());   // a new research always needs a file
+        ImageValidator.ValidatedImage cover = isEmpty(form.image()) ? null : ImageValidator.validate(form.image());
 
-        String cleanTitle = required(title, "Title", 255);
-        String cleanDescription = required(description, "Description", 1000);
-        checkYear(academicYear);
-        ValidatedFile validated = UploadValidator.validate(file);
-        ImageValidator.ValidatedImage picture = image == null || image.isEmpty() ? null : ImageValidator.validate(image);
-        Category category = resolveCategory(categoryId, newCategoryName, categoryImage);
-
-        ResearchFile saved = researchRepo.save(ResearchFile.builder()
-                .title(cleanTitle)
-                .description(cleanDescription)
-                .category(category)
-                .academicYear(academicYear)
-                .status(ResearchStatus.PENDING)             // hidden until an admin approves
-                .fileName(validated.fileName())
-                .contentType(validated.contentType())
-                .fileSize((long) validated.data().length)
-                .fileData(validated.data())
-                .uploadedBy(uploader)
-                .build());
-        if (picture != null) {
-            saveImage(saved, picture);
+        setFileInfo(research, file);
+        research.setStatus(ResearchStatus.PENDING);                   // hidden until an admin approves
+        researchRepo.save(research);
+        saveFile(research, file);
+        if (cover != null) {
+            saveImage(research, cover);
         }
 
         notifications.toAdmins(NotificationType.FILE_SUBMITTED,
-                uploader.getName() + " submitted \"" + cleanTitle + "\" for review.",
-                RelatedEntityType.RESEARCH_FILE, saved.getId());
-
-        return researchRepo.findResponseById(saved.getId()).orElseThrow();
+                uploader.getName() + " submitted \"" + research.getTitle() + "\" for review.",
+                RelatedEntityType.RESEARCH_FILE, research.getId());
+        return responseBuilder.build(research);
     }
 
     @Override
     @Transactional
-    public ResearchResponse update(Long id, String title, String description, Long categoryId, String newCategoryName,
-                                   MultipartFile categoryImage, Integer academicYear, MultipartFile file,
-                                   MultipartFile image, boolean removeImage) {
+    public ResearchResponse update(Long id, ResearchRequest form) {
         User user = currentUser.require();
-        ResearchFile research = researchRepo.findById(id).orElseThrow(() -> new NotFoundException("Research not found"));
+        ResearchFile research = find(id);
         // Someone else's file answers "not found", exactly like a hidden file.
         if (!research.getUploadedBy().getId().equals(user.getId())) {
             throw new NotFoundException("Research not found");
         }
+        fillDetails(research, form);
+        ValidatedFile file = isEmpty(form.file()) ? null : UploadValidator.validate(form.file());   // empty = keep the old file
+        ImageValidator.ValidatedImage cover = isEmpty(form.image()) ? null : ImageValidator.validate(form.image());
 
-        String cleanTitle = required(title, "Title", 255);
-        String cleanDescription = required(description, "Description", 1000);
-        checkYear(academicYear);
-        ValidatedFile validated = file == null || file.isEmpty() ? null : UploadValidator.validate(file);
-        ImageValidator.ValidatedImage picture = image == null || image.isEmpty() ? null : ImageValidator.validate(image);
-        Category category = resolveCategory(categoryId, newCategoryName, categoryImage);
-
-        research.setTitle(cleanTitle);
-        research.setDescription(cleanDescription);
-        research.setCategory(category);
-        research.setAcademicYear(academicYear);
-        if (validated != null) {
-            research.setFileName(validated.fileName());
-            research.setContentType(validated.contentType());
-            research.setFileSize((long) validated.data().length);
-            research.setFileData(validated.data());
+        if (file != null) {
+            setFileInfo(research, file);
+            saveFile(research, file);
         }
-        if (picture != null) {
-            saveImage(research, picture);
-        } else if (removeImage) {
+        if (cover != null) {
+            saveImage(research, cover);
+        } else if (Boolean.TRUE.equals(form.removeImage())) {
             imageRepo.deleteById(id);
             research.setImageUrl(null);
         }
@@ -179,30 +165,30 @@ public class ResearchServiceImpl implements ResearchService {
         research.setStatus(ResearchStatus.PENDING);
         research.setReviewedBy(null);
         research.setReviewedAt(null);
-        researchRepo.saveAndFlush(research);
 
         notifications.toAdmins(NotificationType.FILE_SUBMITTED,
-                user.getName() + " updated \"" + cleanTitle + "\" and sent it for review again.",
+                user.getName() + " updated \"" + research.getTitle() + "\" and sent it for review again.",
                 RelatedEntityType.RESEARCH_FILE, id);
-
-        return researchRepo.findResponseById(id).orElseThrow();
+        return responseBuilder.build(research);
     }
 
     @Override
     @Transactional
     public void delete(Long id) {
         User user = currentUser.require();
-        ResearchResponse research = researchRepo.findResponseById(id)
-                .orElseThrow(() -> new NotFoundException("Research not found"));
-        if (user.getRole() != Role.ADMIN && !research.uploadedById().equals(user.getId())) {
+        ResearchFile research = find(id);
+        if (user.getRole() != Role.ADMIN && !research.getUploadedBy().getId().equals(user.getId())) {
             throw new NotFoundException("Research not found");
         }
-        commentLikeRepo.deleteByResearch(id);
-        commentRepo.deleteByResearch(id);
-        ratingRepo.deleteByResearch(id);
-        bookmarkRepo.deleteByResearch(id);
+        // Children first, because of the foreign keys.
+        commentLikeRepo.deleteByCommentResearchFileId(id);
+        commentRepo.deleteByResearchFileId(id);
+        ratingRepo.deleteByResearchFileId(id);
+        bookmarkRepo.deleteByResearchFileId(id);
+        notificationRepo.deleteByRelatedEntityTypeAndRelatedEntityId(RelatedEntityType.RESEARCH_FILE, id);
         imageRepo.deleteById(id);
-        researchRepo.deleteById(id);
+        contentRepo.deleteById(id);
+        researchRepo.delete(research);
     }
 
     // ------------------------------------------------------------------ admin
@@ -210,51 +196,87 @@ public class ResearchServiceImpl implements ResearchService {
     @Override
     @Transactional(readOnly = true)
     public List<ResearchResponse> listPending() {
-        return researchRepo.findByStatus(ResearchStatus.PENDING);
+        return responseBuilder.build(researchRepo.findByStatusOrderByUploadedAtAsc(ResearchStatus.PENDING));
     }
 
     @Override
     @Transactional
     public ResearchResponse approve(Long id) {
-        ResearchResponse research = review(id, ResearchStatus.APPROVED);
-        notifications.toUser(userRepo.getReferenceById(research.uploadedById()), NotificationType.FILE_RESULT,
-                "Your file \"" + research.title() + "\" was approved and is now published.",
+        ResearchFile research = review(id, ResearchStatus.APPROVED);
+        notifications.toUser(research.getUploadedBy(), NotificationType.FILE_RESULT,
+                "Your file \"" + research.getTitle() + "\" was approved and is now published.",
                 RelatedEntityType.RESEARCH_FILE, id);
-        return researchRepo.findResponseById(id).orElseThrow();
+        return responseBuilder.build(research);
     }
 
     @Override
     @Transactional
     public ResearchResponse reject(Long id, ReviewRequest request) {
-        ResearchResponse research = review(id, ResearchStatus.REJECTED);
+        ResearchFile research = review(id, ResearchStatus.REJECTED);
         String reason = request == null || request.reason() == null || request.reason().isBlank()
                 ? "" : " Reason: " + request.reason().trim();
-        notifications.toUser(userRepo.getReferenceById(research.uploadedById()), NotificationType.FILE_RESULT,
-                "Your file \"" + research.title() + "\" was not approved." + reason,
+        notifications.toUser(research.getUploadedBy(), NotificationType.FILE_RESULT,
+                "Your file \"" + research.getTitle() + "\" was not approved." + reason,
                 RelatedEntityType.RESEARCH_FILE, id);
-        return researchRepo.findResponseById(id).orElseThrow();
+        return responseBuilder.build(research);
     }
 
     // ------------------------------------------------------------------ helpers
 
-    /** Moves a PENDING file to APPROVED/REJECTED and returns it as it was before. */
-    private ResearchResponse review(Long id, ResearchStatus result) {
-        User admin = currentUser.require();
-        ResearchResponse before = researchRepo.findResponseById(id)
-                .orElseThrow(() -> new NotFoundException("Research not found"));
-        if (researchRepo.review(id, result, admin, Instant.now()) == 0) {
-            throw new ApiException(HttpStatus.CONFLICT, "This file has already been reviewed");
-        }
-        return before;
+    private ResearchFile find(Long id) {
+        return researchRepo.findById(id).orElseThrow(() -> new NotFoundException("Research not found"));
     }
 
-    private boolean canView(ResearchResponse research) {
-        if (research.status() == ResearchStatus.APPROVED) {
-            return true;
+    /** APPROVED research is visible to everyone; other research only to its uploader and admins. */
+    private ResearchFile findVisible(Long id) {
+        ResearchFile research = find(id);
+        if (research.getStatus() == ResearchStatus.APPROVED) {
+            return research;
         }
-        return currentUser.find()
-                .map(user -> user.getRole() == Role.ADMIN || user.getId().equals(research.uploadedById()))
+        boolean allowed = currentUser.find()
+                .map(user -> user.getRole() == Role.ADMIN || user.getId().equals(research.getUploadedBy().getId()))
                 .orElse(false);
+        if (!allowed) {
+            throw new NotFoundException("Research not found");   // hidden files are not revealed
+        }
+        return research;
+    }
+
+    /** Moves a PENDING file to APPROVED or REJECTED. */
+    private ResearchFile review(Long id, ResearchStatus result) {
+        ResearchFile research = find(id);
+        if (research.getStatus() != ResearchStatus.PENDING) {
+            throw new ApiException(HttpStatus.CONFLICT, "This file has already been reviewed");
+        }
+        research.setStatus(result);
+        research.setReviewedBy(currentUser.require());
+        research.setReviewedAt(Instant.now());
+        return research;
+    }
+
+    /**
+     * Filter for the public search: only APPROVED files, plus the optional category, year and text
+     * (the text is searched in the title, the description and the category name).
+     */
+    private static Specification<ResearchFile> approvedMatching(String q, Long categoryId, Integer year) {
+        String pattern = Paging.likePattern(q);
+        return (root, query, cb) -> {
+            List<Predicate> filters = new ArrayList<>();
+            filters.add(cb.equal(root.get("status"), ResearchStatus.APPROVED));
+            if (categoryId != null) {
+                filters.add(cb.equal(root.get("category").get("id"), categoryId));
+            }
+            if (year != null) {
+                filters.add(cb.equal(root.get("academicYear"), year));
+            }
+            if (pattern != null) {
+                filters.add(cb.or(
+                        cb.like(cb.lower(root.<String>get("title")), pattern, '\\'),
+                        cb.like(cb.lower(root.<String>get("description")), pattern, '\\'),
+                        cb.like(cb.lower(root.get("category").<String>get("name")), pattern, '\\')));
+            }
+            return cb.and(filters.toArray(Predicate[]::new));
+        };
     }
 
     private Category resolveCategory(Long categoryId, String newCategoryName, MultipartFile categoryImage) {
@@ -267,17 +289,47 @@ public class ResearchServiceImpl implements ResearchService {
         return categoryRepo.findById(categoryId).orElseThrow(() -> bad("Category not found."));
     }
 
-    /** Stores (or replaces) the cover picture and remembers its address; the ?v= makes browsers reload a new one. */
+    /** Checks the title, description, year and category from the form and copies them onto the research. */
+    private void fillDetails(ResearchFile research, ResearchRequest form) {
+        research.setTitle(required(form.title(), "Title", 255));
+        research.setDescription(required(form.description(), "Description", 1000));
+        checkYear(form.academicYear());
+        research.setAcademicYear(form.academicYear());
+        research.setCategory(resolveCategory(form.categoryId(), form.newCategoryName(), form.categoryImage()));
+    }
+
+    private static void setFileInfo(ResearchFile research, ValidatedFile file) {
+        research.setFileName(file.fileName());
+        research.setContentType(file.contentType());
+        research.setFileSize((long) file.data().length);
+    }
+
+    private static boolean isEmpty(MultipartFile file) {
+        return file == null || file.isEmpty();
+    }
+
+    /** Stores (or replaces) the document bytes. */
+    private void saveFile(ResearchFile research, ValidatedFile file) {
+        ResearchFileContent content = contentRepo.findById(research.getId())
+                .orElseGet(() -> ResearchFileContent.builder().researchFile(research).build());
+        content.setData(file.data());
+        contentRepo.save(content);
+    }
+
+    /** Stores (or replaces) the cover picture. The "?v=" changes every time so browsers load the new one. */
     private void saveImage(ResearchFile research, ImageValidator.ValidatedImage picture) {
-        imageRepo.save(ResearchImage.builder().researchFileId(research.getId())
-                .contentType(picture.contentType()).data(picture.data()).build());
+        ResearchImage cover = imageRepo.findById(research.getId())
+                .orElseGet(() -> ResearchImage.builder().researchFile(research).build());
+        cover.setContentType(picture.contentType());
+        cover.setData(picture.data());
+        imageRepo.save(cover);
         research.setImageUrl("/research/" + research.getId() + "/image?v=" + System.currentTimeMillis());
-        researchRepo.saveAndFlush(research);
     }
 
     private static void checkYear(Integer academicYear) {
-        if (academicYear == null || academicYear < MIN_YEAR || academicYear > Year.now().getValue() + 1) {
-            throw bad("Academic year must be between " + MIN_YEAR + " and " + (Year.now().getValue() + 1) + ".");
+        int maxYear = Year.now().getValue() + 1;
+        if (academicYear == null || academicYear < MIN_YEAR || academicYear > maxYear) {
+            throw bad("Academic year must be between " + MIN_YEAR + " and " + maxYear + ".");
         }
     }
 

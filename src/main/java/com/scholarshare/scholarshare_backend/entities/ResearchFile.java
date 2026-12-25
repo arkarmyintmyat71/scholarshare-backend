@@ -7,9 +7,8 @@ import lombok.*;
 import java.time.Instant;
 
 /**
- * A research document. The file itself lives in the database (LONGBLOB, thesis section 3.6).
- * Because the blob is big, lists and details NEVER load this entity: they use the
- * constructor queries in ResearchFileRepo. Only upload and download touch file_data.
+ * A research document's details. The file bytes live in {@link ResearchFileContent} (one-to-one)
+ * and the cover picture in {@link ResearchImage}, so loading this entity is always cheap.
  */
 @Entity
 @Table(name = "research_files")
@@ -53,10 +52,6 @@ public class ResearchFile {
     /** "/research/5/image?v=..." when the student added a cover picture (bytes are in research_images). */
     @Column(name = "image_url", length = 255)
     private String imageUrl;
-
-    @Lob
-    @Column(name = "file_data", nullable = false, columnDefinition = "LONGBLOB")
-    private byte[] fileData;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "uploaded_by", nullable = false)

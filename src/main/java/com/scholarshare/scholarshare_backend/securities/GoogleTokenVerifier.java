@@ -1,6 +1,7 @@
 package com.scholarshare.scholarshare_backend.securities;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.scholarshare.scholarshare_backend.exceptions.ApiException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -17,7 +18,8 @@ public class GoogleTokenVerifier {
 
     /** The parts of the token we use. */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record GoogleProfile(String sub, String email, String email_verified, String name, String aud) {
+    public record GoogleProfile(String sub, String email, @JsonProperty("email_verified") String emailVerified,
+                                String name, String aud) {
     }
 
     private final String clientId;
@@ -42,7 +44,7 @@ public class GoogleTokenVerifier {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "Google sign-in failed. Please try again.");
         }
         if (profile == null || profile.sub() == null || profile.email() == null
-                || !clientId.equals(profile.aud()) || !"true".equals(profile.email_verified())) {
+                || !clientId.equals(profile.aud()) || !"true".equals(profile.emailVerified())) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "Google sign-in failed. Please try again.");
         }
         return profile;

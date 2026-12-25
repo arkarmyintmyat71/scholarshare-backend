@@ -3,7 +3,6 @@ package com.scholarshare.scholarshare_backend.services;
 import com.scholarshare.scholarshare_backend.dto.requests.LoginRequest;
 import com.scholarshare.scholarshare_backend.dto.requests.RegisterRequest;
 import com.scholarshare.scholarshare_backend.dto.responses.LoginResponse;
-import com.scholarshare.scholarshare_backend.dto.responses.UserResponse;
 
 /** Business rules for signing in and signing up. Returns plain data; the controller adds the HTTP envelope. */
 public interface AuthService {

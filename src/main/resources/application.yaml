@@ -1,15 +1,8 @@
-# Base configuration. Contains NO secrets: they come from environment variables
-# (or from the git-ignored application-local.yaml used while developing).
-#
-# Required environment variables when not using the "local" profile:
-#   DB_PASSWORD, JWT_SECRET   (optional: DB_URL, DB_USERNAME, CORS_ORIGINS...)
+# The only configuration file of the backend (tests use src/test/resources/application-test.yaml).
 
 spring:
   application:
     name: scholarshare-backend
-
-  profiles:
-    default: local        # no profile given -> loads application-local.yaml
 
   datasource:
     url: jdbc:mysql://gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/scholarshare_db?sslMode=VERIFY_IDENTITY&enabledTLSProtocols=TLSv1.2,TLSv1.3
@@ -19,7 +12,7 @@ spring:
 
   jpa:
     hibernate:
-      ddl-auto: validate   # use "validate" + a migration tool (Flyway) in production
+      ddl-auto: validate   # Hibernate only checks the tables; the schema is in scholarshare_queries.sql
     show-sql: false
     open-in-view: false
     properties:
@@ -65,7 +58,7 @@ app:
     # OAuth client id from Google Cloud Console (see README). Empty = Google sign-in is switched off.
     client-id: 500795963319-pcjhedhq7j8q7hqnf6gc3f9hdr7sp313.apps.googleusercontent.com
   seed-admin:
-    enabled: false                 # creates the first ADMIN account on startup when true
+    enabled: true                  # creates this ADMIN account on startup if it does not exist yet
     name: Administrator
     email: admin@scholarshare.com
     password: Admin@12345

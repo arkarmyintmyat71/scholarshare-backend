@@ -38,10 +38,6 @@ public class JwtTokenProvider {
                 .compact();
     }
 
-    public long getExpirationSeconds() {
-        return expirationMillis / 1000;
-    }
-
     public String getEmailFromToken(String token) {
         return parseClaims(token).getSubject();
     }

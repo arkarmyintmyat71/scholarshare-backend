@@ -13,6 +13,7 @@ import com.scholarshare.scholarshare_backend.entities.enums.ResearchStatus;
 import com.scholarshare.scholarshare_backend.entities.enums.Role;
 import com.scholarshare.scholarshare_backend.exceptions.ApiException;
 import com.scholarshare.scholarshare_backend.exceptions.NotFoundException;
+import com.scholarshare.scholarshare_backend.mappers.ImageMapper;
 import com.scholarshare.scholarshare_backend.mappers.UserMapper;
 import com.scholarshare.scholarshare_backend.repositories.CategoryRepo;
 import com.scholarshare.scholarshare_backend.repositories.ResearchFileRepo;
@@ -24,14 +25,19 @@ import com.scholarshare.scholarshare_backend.services.NotificationPublisher;
 import com.scholarshare.scholarshare_backend.services.UserService;
 import com.scholarshare.scholarshare_backend.utils.ImageValidator;
 import com.scholarshare.scholarshare_backend.utils.Paging;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.ArrayList;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -39,6 +45,7 @@ public class UserServiceImpl implements UserService {
 
     private final UserRepo userRepo;
     private final UserMapper userMapper;
+    private final ImageMapper imageMapper;
     private final CurrentUser currentUser;
     private final NotificationPublisher notifications;
     private final ResearchFileRepo researchRepo;
@@ -49,10 +56,8 @@ public class UserServiceImpl implements UserService {
 
     @Override
     @Transactional(readOnly = true)
-    public UserResponse getCurrentUser(String email) {
-        return userRepo.findByEmail(email)
-                .map(userMapper::toUserResponse)
-                .orElseThrow(() -> new NotFoundException("User not found"));
+    public UserResponse me() {
+        return userMapper.toUserResponse(currentUser.require());
     }
 
     @Override
@@ -81,8 +86,11 @@ public class UserServiceImpl implements UserService {
     public UserResponse uploadAvatar(MultipartFile file) {
         User user = currentUser.require();
         ImageValidator.ValidatedImage image = ImageValidator.validate(file);
-        avatarRepo.save(UserAvatar.builder().userId(user.getId())
-                .contentType(image.contentType()).data(image.data()).build());
+        UserAvatar avatar = avatarRepo.findById(user.getId())
+                .orElseGet(() -> UserAvatar.builder().user(user).build());
+        avatar.setContentType(image.contentType());
+        avatar.setData(image.data());
+        avatarRepo.save(avatar);
         // "?v=" changes with every upload so browsers do not keep showing the old photo.
         user.setPictureUrl("/users/" + user.getId() + "/avatar?v=" + System.currentTimeMillis());
         return userMapper.toUserResponse(userRepo.save(user));
@@ -92,9 +100,7 @@ public class UserServiceImpl implements UserService {
     @Transactional
     public UserResponse removeAvatar() {
         User user = currentUser.require();
-        if (avatarRepo.existsById(user.getId())) {
-            avatarRepo.deleteById(user.getId());
-        }
+        avatarRepo.deleteById(user.getId());
         user.setPictureUrl(null);
         return userMapper.toUserResponse(userRepo.save(user));
     }
@@ -103,7 +109,7 @@ public class UserServiceImpl implements UserService {
     @Transactional(readOnly = true)
     public ImageDownload avatar(Long userId) {
         return avatarRepo.findById(userId)
-                .map(a -> new ImageDownload(a.getContentType(), a.getData()))
+                .map(imageMapper::toDownload)
                 .orElseThrow(() -> new NotFoundException("Photo not found"));
     }
 
@@ -118,8 +124,10 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> search(AccountStatus status, String q, int page, int size) {
-        return PageResponse.from(
-                userRepo.search(status, Paging.likePattern(q), Paging.of(page, size)).map(userMapper::toUserResponse));
+        Page<User> users = userRepo.findAll(
+                matching(status, q),
+                Paging.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt")));
+        return PageResponse.from(users.map(userMapper::toUserResponse));
     }
 
     /** Switches a disabled account back on. */
@@ -163,6 +171,22 @@ public class UserServiceImpl implements UserService {
         return userRepo.findById(id).orElseThrow(() -> new NotFoundException("User not found"));
     }
 
+    /** Admin user list filter: the status and the text (searched in name and e-mail) are both optional. */
+    private static Specification<User> matching(AccountStatus status, String q) {
+        String pattern = Paging.likePattern(q);
+        return (root, query, cb) -> {
+            List<Predicate> filters = new ArrayList<>();
+            if (status != null) {
+                filters.add(cb.equal(root.get("accountStatus"), status));
+            }
+            if (pattern != null) {
+                filters.add(cb.or(
+                        cb.like(cb.lower(root.<String>get("name")), pattern, '\\'),
+                        cb.like(cb.lower(root.<String>get("email")), pattern, '\\')));
+            }
+            return cb.and(filters.toArray(Predicate[]::new));
+        };
+    }
 
     /** Optional text: trimmed, and empty becomes null (so the field is cleared). */
     private static String clean(String value) {

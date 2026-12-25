@@ -12,7 +12,6 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -49,7 +48,7 @@ public class AuthController {
 
     /** Requires a valid Bearer token; the frontend calls this on page load to restore the session. */
     @GetMapping("/me")
-    public ResponseEntity<ApiResponse<UserResponse>> me(Authentication authentication) {
-        return ResponseEntity.ok(ApiResponse.ok("OK", userService.getCurrentUser(authentication.getName())));
+    public ResponseEntity<ApiResponse<UserResponse>> me() {
+        return ResponseEntity.ok(ApiResponse.ok("OK", userService.me()));
     }
 }

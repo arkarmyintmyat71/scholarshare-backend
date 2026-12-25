@@ -1,13 +1,12 @@
 package com.scholarshare.scholarshare_backend.entities;
 
 import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-import lombok.Setter;
+import lombok.*;
 
-/** The profile photo bytes. Kept out of "users" so the user lookup done on every request never loads a blob. */
+/**
+ * The profile photo bytes, kept out of "users" so the user lookup on every request never loads a blob.
+ * One-to-one with {@link User}: this table's primary key is also the foreign key to User.
+ */
 @Entity
 @Table(name = "user_avatars")
 @Getter
@@ -17,10 +16,14 @@ import lombok.Setter;
 @Builder
 public class UserAvatar {
 
-    /** Same value as users.id (one photo per user). */
+    /** Same value as the owning User's id (filled in automatically by @MapsId). */
     @Id
-    @Column(name = "user_id")
-    private Long userId;
+    private Long id;
+
+    @OneToOne(fetch = FetchType.LAZY, optional = false)
+    @MapsId
+    @JoinColumn(name = "user_id")
+    private User user;
 
     @Column(name = "content_type", nullable = false, length = 50)
     private String contentType;
